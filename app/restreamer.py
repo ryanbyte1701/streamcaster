@@ -22,7 +22,7 @@ from typing import Optional
 
 import psutil
 
-from . import db, settings, srt
+from . import db, security, settings, srt
 from .manager import port_for
 from .models import RestreamConfig
 
@@ -87,7 +87,7 @@ class RsRuntime:
         self.cmds: list[str] = []
 
     def add_log(self, line: str) -> None:
-        self.log.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {line}")
+        self.log.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {security.redact(line)}")
 
     @property
     def active(self) -> bool:
@@ -587,7 +587,7 @@ class Restreamer:
     def describe(self, row: dict) -> dict:
         r = self.runtime(row["id"])
         return {
-            "id": row["id"], "config": row["config"], "desired": row["desired"],
+            "id": row["id"], "config": security.mask_config(row["config"]), "desired": row["desired"],
             "state": r.state, "reason": r.reason, "engine": r.engine or (
                 "ffmpeg" if row["config"]["input"]["type"] in ("hls", "dash") else "srt-live-transmit"),
             "selection": r.selection,

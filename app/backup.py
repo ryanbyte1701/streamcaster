@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import db, settings
+from .security import valid_ssh_host, valid_ssh_user
 
 log = logging.getLogger("streamcaster.backup")
 FORMAT = 1
@@ -48,6 +49,8 @@ NAME_RE = re.compile(r"^streamcaster-[A-Za-z0-9._-]+-\d{8}-\d{6}\.tar(\.gz)?(\.e
 KEY = lambda: settings.SSH_DIR / "id_ed25519"            # noqa: E731
 KNOWN = lambda: settings.SSH_DIR / "known_hosts"         # noqa: E731
 ASKPASS = lambda: settings.SSH_DIR / "askpass.sh"        # noqa: E731
+# files a restore may put back into the SSH folder, and their modes
+SSH_RESTORE = {"id_ed25519": 0o600, "id_ed25519.pub": 0o644, "known_hosts": 0o644}
 
 
 class BackupError(Exception):
@@ -106,9 +109,9 @@ class BackupManager:
         cfg["host"] = str(cfg["host"]).strip()
         cfg["user"] = str(cfg["user"]).strip()
         cfg["path"] = str(cfg["path"]).strip() or "streamcaster-backups"
-        if cfg["host"] and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", cfg["host"]):
-            raise BackupError("invalid host")
-        if cfg["user"] and not re.fullmatch(r"[A-Za-z0-9._\-]+", cfg["user"]):
+        if cfg["host"] and not valid_ssh_host(cfg["host"]):
+            raise BackupError("invalid host (use a host name or IP address)")
+        if cfg["user"] and not valid_ssh_user(cfg["user"]):
             raise BackupError("invalid user name")
         if not (1 <= int(cfg["port"]) <= 65535):
             raise BackupError("invalid port")
@@ -150,6 +153,11 @@ class BackupManager:
     def _target(self, cfg: dict) -> str:
         if not (cfg["host"] and cfg["user"]):
             raise BackupError("set the backup host and user first")
+        # re-checked on every use: the settings may come from a restored database
+        if not valid_ssh_host(cfg["host"]) or not valid_ssh_user(cfg["user"]):
+            raise BackupError("invalid backup host or user — re-enter them in Settings")
+        if not 1 <= int(cfg["port"]) <= 65535:
+            raise BackupError("invalid backup port")
         return f"{cfg['user']}@{cfg['host']}"
 
     def _ssh(self, cfg: dict, remote_cmd: str) -> list[str]:
@@ -163,7 +171,8 @@ class BackupManager:
                     "-o", "NumberOfPasswordPrompts=1"]
         else:
             auth = ["-i", str(KEY()), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"]
-        return [settings.SSH, *common, *auth, self._target(cfg), remote_cmd]
+        # "--" ends option parsing: the target can never be read as an ssh option
+        return [settings.SSH, *common, *auth, "--", self._target(cfg), remote_cmd]
 
     def _ssh_env(self, cfg: dict) -> Optional[dict]:
         """Environment for ssh: in password mode, an askpass helper that prints the password
@@ -213,7 +222,7 @@ class BackupManager:
         cfg = cfg or self.config()
         self._target(cfg)
         p = await asyncio.create_subprocess_exec(
-            "ssh-keyscan", "-T", "10", "-p", str(cfg["port"]), cfg["host"],
+            "ssh-keyscan", "-T", "10", "-p", str(int(cfg["port"])), "--", cfg["host"],
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, _ = await asyncio.wait_for(p.communicate(), 20)
         lines = [l for l in out.decode().splitlines() if l and not l.startswith("#")]
@@ -231,9 +240,17 @@ class BackupManager:
 
     async def trust(self, lines: list[str]) -> None:
         cfg = self.config()
+        self._target(cfg)
         hostspec = cfg["host"] if int(cfg["port"]) == 22 else f"[{cfg['host']}]:{cfg['port']}"
+        if not lines or len(lines) > 20:
+            raise BackupError("expected 1-20 host key lines")
         for l in lines:
-            if not l.startswith(hostspec + " "):
+            # exactly "<host> <key-type> <base64>": no options/markers (@cert-authority, @revoked),
+            # no extra lines smuggled in
+            parts = l.split(" ")
+            if ("\n" in l or "\r" in l or len(parts) != 3 or parts[0] != hostspec
+                    or not re.fullmatch(r"(ssh|ecdsa|sk)-[A-Za-z0-9@.\-]+", parts[1])
+                    or not re.fullmatch(r"[A-Za-z0-9+/]+={0,3}", parts[2])):
                 raise BackupError("host key does not belong to the configured backup host")
         self.ensure_key()
         subprocess.run(["ssh-keygen", "-R", hostspec, "-f", str(KNOWN())], capture_output=True)
@@ -258,7 +275,7 @@ class BackupManager:
         items = []
         for line in out.splitlines():
             name, _, size = line.partition("\t")
-            if not NAME_RE.match(name):
+            if not NAME_RE.fullmatch(name):
                 continue
             m = re.search(r"-(\d{8})-(\d{6})\.tar", name)
             when = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").isoformat() if m else None
@@ -407,7 +424,7 @@ class BackupManager:
         return len(old)
 
     async def delete_remote(self, name: str) -> None:
-        if not NAME_RE.match(name):
+        if not NAME_RE.fullmatch(name):
             raise BackupError("invalid backup name")
         cfg = self.config()
         await self._run_ssh(cfg, f"rm -f {self._rpath(cfg, name)}")
@@ -439,7 +456,7 @@ class BackupManager:
 
     # ---- restore ------------------------------------------------------------------
     async def restore_remote(self, name: str, parts: set[str], passphrase: str = "") -> dict:
-        if not NAME_RE.match(name):
+        if not NAME_RE.fullmatch(name):
             raise BackupError("invalid backup name")
         cfg = self.config()
         self._target(cfg)
@@ -536,6 +553,12 @@ class BackupManager:
                                 shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
                             os.utime(dest, (m.mtime, m.mtime))
                         continue
+                    if not m.isfile():
+                        continue
+                    allowed = (name == "config/streamcaster.db" or name in ("certs/cert.pem", "certs/key.pem")
+                               or (top == "ssh" and name.partition("/")[2] in SSH_RESTORE))
+                    if not allowed:
+                        continue
                     if (top == "config" and "config" in parts) or (top == "ssh" and "config" in parts) \
                             or (top == "certs" and "certs" in parts):
                         if m.isfile():
@@ -583,9 +606,12 @@ class BackupManager:
                 shutil.copyfile(newdb, settings.DB_PATH)
                 sshd = stage / "ssh"
                 if sshd.is_dir():
-                    for f in sshd.iterdir():
-                        shutil.copyfile(f, settings.SSH_DIR / f.name)
-                        (settings.SSH_DIR / f.name).chmod(0o600 if f.name == "id_ed25519" else 0o644)
+                    # only the backup key pair and known_hosts — never anything else (e.g. askpass.sh)
+                    for name, mode in SSH_RESTORE.items():
+                        f = sshd / name
+                        if f.is_file() and not f.is_symlink():
+                            shutil.copyfile(f, settings.SSH_DIR / name)
+                            (settings.SSH_DIR / name).chmod(mode)
             finally:
                 db.init()
                 await self.start_all()

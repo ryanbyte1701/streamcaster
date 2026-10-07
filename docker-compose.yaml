@@ -23,9 +23,22 @@ services:
       TLS_KEY: /certs/key.pem
       # Send UI/API visits on HTTP over to HTTPS (HLS/DASH under /live are never redirected).
       HTTP_REDIRECT: "false"
-      # Optional HTTP basic auth for the UI/API (HLS/DASH under /live stay public).
+      # Login for the UI/API (HTTP basic auth; HLS/DASH under /live stay public for players).
+      # Leave both empty to have a random password generated on first start: it is printed in the
+      # log (`docker compose logs streamcaster`) and kept in ./data/db/credentials.json.
       AUTH_USER: ""
       AUTH_PASS: ""
+      # "true" turns the login off entirely (anyone who can reach the server can control it).
+      AUTH_DISABLED: "false"
+      # Optional: host names the UI may be reached by (blocks DNS-rebinding attacks), e.g.
+      # "streamcaster.lan,10.0.0.5". Empty = any. localhost is always allowed.
+      ALLOWED_HOSTS: ""
+      # Optional: other web origins allowed to call the API from a browser, e.g. "https://ops.example.com".
+      ALLOWED_ORIGINS: ""
+      # The app runs as this user/group (it starts as root only to fix ownership of ./data/db and ./certs).
+      # Make the media folder writable by it for uploads/deletes: sudo chown -R 1000:1000 /srv/media
+      PUID: 1000
+      PGID: 1000
       # ---- limits (applied on container start: `docker compose up -d` after editing) ----
       MAX_STREAMS: 20
       MAX_MBPS: 500
@@ -52,10 +65,22 @@ services:
     tmpfs:
       - /data/out:size=2g,mode=1777
 
-    # NTP "Sync" mode sets the clock. The container shares the host kernel, so this sets the
-    # HOST clock. Without this capability NTP still works in "Monitor only" mode.
+    # Least privilege: drop every capability, then add back only what start-up needs.
+    # CHOWN/DAC_OVERRIDE/FOWNER/SETUID/SETGID are used once at start (fix folder ownership, switch to
+    # PUID/PGID). SYS_TIME is kept for chronyd alone: NTP "Sync" mode sets the clock, and the container
+    # shares the host kernel, so this sets the HOST clock. Remove SYS_TIME to allow "Monitor only".
+    # Using a web port below 1024 (e.g. HTTPS_PORT 443)? Add NET_BIND_SERVICE.
+    cap_drop:
+      - ALL
     cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
       - SYS_TIME
+    security_opt:
+      - no-new-privileges:true
 
     # Give ffmpeg room: 20 playouts + SRT relays.
     ulimits:

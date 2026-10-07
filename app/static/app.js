@@ -232,7 +232,7 @@ function loadSwagger() {
     window.SwaggerUIBundle({
       url: "/openapi.json", dom_id: "#swagger", deepLinking: false, docExpansion: "list",
       defaultModelsExpandDepth: 0, displayRequestDuration: true, filter: true, tryItOutEnabled: true,
-      persistAuthorization: true, layout: "BaseLayout",
+      persistAuthorization: false, layout: "BaseLayout",
     });
   };
   if (window.SwaggerUIBundle) return start();
@@ -318,7 +318,8 @@ function cardSkeleton(s) {
 function renderStreams() {
   const box = $("#streams");
   if (!S.streams.length) {
-    box.innerHTML = `<div class="empty">No streams yet.<br><br><button class="btn primary" onclick="openEditor()">+ Create your first stream</button></div>`;
+    box.innerHTML = `<div class="empty">No streams yet.<br><br><button class="btn primary" data-empty-new>+ Create your first stream</button></div>`;
+    $("[data-empty-new]", box).addEventListener("click", () => openEditor());
     S.cards.clear(); return;
   }
   $(".empty", box)?.remove();
@@ -743,12 +744,12 @@ async function openPreview(s) {
   if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = url; return; }
   try {
     if (!hlsLib) {
-      await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"; sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
+      await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "/static/vendor/hls.js/hls.min.js"; sc.onload = ok; sc.onerror = bad; document.head.append(sc); });
       hlsLib = window.Hls;
     }
     hls = new hlsLib({ liveSyncDurationCount: 3 }); hls.loadSource(url); hls.attachMedia(v);
     hls.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal) $(".hint", m).innerHTML += `<br><span style="color:var(--err)">Player error: ${esc(d.details)} (MPEG-2 video can't be decoded by browsers — use Transcode)</span>`; });
-  } catch { $(".hint", m).innerHTML += `<br><span style="color:var(--err)">Could not load hls.js (no internet?). Open the URL in VLC instead.</span>`; }
+  } catch { $(".hint", m).innerHTML += `<br><span style="color:var(--err)">Could not load the HLS player. Open the URL in VLC instead.</span>`; }
 }
 
 /* ---------------------------------------------------------------- media library */
@@ -986,7 +987,8 @@ function renderRestreams() {
   const box = $("#restreams"); if (!box) return;
   $("#rs-count").textContent = `${S.restreams.length} defined`;
   if (!S.restreams.length) {
-    box.innerHTML = `<div class="empty">No restreams yet.<br><span class="dim">HLS/DASH → multicast, SRT → multicast, multicast → SRT, and more.</span><br><br><button class="btn primary" onclick="openRsEditor()">+ Create a restream</button></div>`;
+    box.innerHTML = `<div class="empty">No restreams yet.<br><span class="dim">HLS/DASH → multicast, SRT → multicast, multicast → SRT, and more.</span><br><br><button class="btn primary" data-empty-new>+ Create a restream</button></div>`;
+    $("[data-empty-new]", box).addEventListener("click", () => openRsEditor());
     S.rcards.clear(); return;
   }
   $(".empty", box)?.remove();
@@ -1197,8 +1199,11 @@ function openRsEditor(r) {
 }
 
 /* ---------------------------------------------------------------- websocket */
-function connect() {
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+async function connect() {
+  // The socket can't carry the login header: fetch a short-lived token over the API first.
+  let tok = "";
+  try { tok = (await api("GET", "/api/session")).ws_token; } catch { setTimeout(connect, 3000); return; }
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?token=" + encodeURIComponent(tok));
   ws.onopen = () => $("#conn").classList.add("on");
   ws.onmessage = (e) => {
     const d = JSON.parse(e.data);

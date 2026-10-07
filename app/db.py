@@ -15,10 +15,22 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _private(path) -> None:
+    """Owner-only permissions: the database holds backup and SRT secrets (SQLite gives its -wal/-shm
+    files the same mode as the database)."""
+    import os
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.chmod(str(path) + suffix, 0o600)
+        except OSError:
+            pass
+
+
 def init() -> None:
     global _conn
     _conn = sqlite3.connect(settings.DB_PATH, check_same_thread=False)
     _conn.row_factory = sqlite3.Row
+    _private(settings.DB_PATH)
     with _lock:
         _conn.executescript(
             """
@@ -222,6 +234,7 @@ def snapshot(dest) -> None:
             _conn.backup(out)
         finally:
             out.close()
+    _private(dest)
 
 
 def close() -> None:

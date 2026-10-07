@@ -57,6 +57,25 @@ FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 
 AUTH_USER = os.environ.get("AUTH_USER", "")
 AUTH_PASS = os.environ.get("AUTH_PASS", "")
+# No AUTH_USER/AUTH_PASS: a login is generated on first start (data/db/credentials.json) unless this is true.
+AUTH_DISABLED = _env_bool("AUTH_DISABLED", False)
+
+
+def _env_list(name: str) -> list[str]:
+    return [x.strip().lower() for x in os.environ.get(name, "").split(",") if x.strip()]
+
+
+# Host names the UI/API may be reached by (blocks DNS rebinding). Empty = any.
+# localhost / 127.0.0.1 / ::1 are always allowed (container healthcheck).
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS")
+# Extra browser origins allowed to call the API, e.g. "https://ops.example.com". The UI's own origin
+# is always allowed.
+ALLOWED_ORIGINS = _env_list("ALLOWED_ORIGINS")
+
+# Run as this user/group (the container starts as root only to fix folder ownership, then drops to it).
+# PUID=0 keeps everything running as root (not recommended).
+PUID = _env_int("PUID", 1000)
+PGID = _env_int("PGID", 1000)
 
 MEDIA_EXTENSIONS = {
     ".ts", ".m2ts", ".mts", ".m2t", ".trp", ".tp",
@@ -71,5 +90,16 @@ DASH_ROOT = OUTPUT_ROOT / "dash"
 
 
 def ensure_dirs() -> None:
-    for p in (MEDIA_ROOT, HLS_ROOT, DASH_ROOT, DB_PATH.parent):
+    for p in (HLS_ROOT, DASH_ROOT, DB_PATH.parent):
         p.mkdir(parents=True, exist_ok=True)
+    try:
+        MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+    except OSError as e:          # e.g. a host folder the app user can't reach: report, don't crash
+        import logging
+        logging.getLogger("streamcaster").error("media folder %s is not accessible: %s", MEDIA_ROOT, e)
+    # The config folder holds the database (with backup/SRT secrets), the backup SSH key and the
+    # generated login: owner-only.
+    try:
+        DB_PATH.parent.chmod(0o700)
+    except OSError:
+        pass
