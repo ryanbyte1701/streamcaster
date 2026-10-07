@@ -4,6 +4,8 @@ File playout server and live restreamer for broadcast IP networks, in one Docker
 
 StreamCaster plays `.ts`, `.mpg`, `.mp4`, `.mkv` and other files from a folder on the host and streams them in real time. Outputs are **multicast (UDP or RTP / SMPTE ST 2022-2)**, **SRT**, **HLS** and **MPEG-DASH**. A web UI handles files, start/stop schedules, loops, scheduled file replacement, live restreams, stream quality analysis, NTP, backups and live host metrics. A full REST API covers the same functions.
 
+What's new in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ![Streamer page, dark theme](docs/screenshots/streamer-dark.png)
 
 ## Highlights
