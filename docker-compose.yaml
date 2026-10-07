@@ -1,0 +1,67 @@
+services:
+  streamcaster:
+    build: .
+    image: streamcaster:latest
+    container_name: streamcaster
+    restart: unless-stopped
+
+    # Host networking: multicast egress on the real NICs, SRT listener ports and the
+    # web UI bind directly on the host — no port mapping needed (or possible).
+    network_mode: host
+
+    environment:
+      # ---- web UI: HTTP ----
+      HTTP_HOST: 0.0.0.0
+      HTTP_ENABLED: "true"
+      HTTP_PORT: 8080
+      # ---- web UI: HTTPS ----
+      HTTPS_ENABLED: "true"
+      HTTPS_PORT: 8443
+      # Put your own cert/key in ./certs with these names. If they don't exist,
+      # a self-signed certificate is generated there on first start.
+      TLS_CERT: /certs/cert.pem
+      TLS_KEY: /certs/key.pem
+      # Send UI/API visits on HTTP over to HTTPS (HLS/DASH under /live are never redirected).
+      HTTP_REDIRECT: "false"
+      # Optional HTTP basic auth for the UI/API (HLS/DASH under /live stay public).
+      AUTH_USER: ""
+      AUTH_PASS: ""
+      # ---- limits (applied on container start: `docker compose up -d` after editing) ----
+      MAX_STREAMS: 20
+      MAX_MBPS: 500
+      # Internal loopback UDP port blocks (each id gets base + id): RTP senders, SRT relays,
+      # analysis taps. Only change these if something else on the host already uses 44000-49999.
+      RTP_PORT_BASE: 44000
+      RELAY_PORT_BASE: 45000
+      TAP_PORT_BASE: 46000
+      RESTREAM_RELAY_PORT_BASE: 47000
+      RESTREAM_TAP_PORT_BASE: 48000
+      RESTREAM_RTPIN_PORT_BASE: 49000
+      # ---- misc ----
+      TZ: America/Phoenix
+
+    volumes:
+      # LEFT side = folder on the HOST with your .ts/.mpg/... files. Change to suit.
+      - /srv/media:/media
+      # Configuration database, backup SSH key + trusted host keys, restore undo copies.
+      - ./data/db:/data/db
+      # TLS certificate + key (cert.pem / key.pem).
+      - ./certs:/certs
+
+    # HLS/DASH segments are short-lived: keep them in RAM instead of wearing the disk.
+    tmpfs:
+      - /data/out:size=2g,mode=1777
+
+    # NTP "Sync" mode sets the clock. The container shares the host kernel, so this sets the
+    # HOST clock. Without this capability NTP still works in "Monitor only" mode.
+    cap_add:
+      - SYS_TIME
+
+    # Give ffmpeg room: 20 playouts + SRT relays.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    stop_grace_period: 20s
+
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

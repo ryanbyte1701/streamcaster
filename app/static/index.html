@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StreamCaster</title>
+<script>
+  // apply the saved theme (or the OS preference) before the page paints — no flash
+  (function () {
+    var t = null; try { t = localStorage.getItem("sc-theme"); } catch (e) {}
+    if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/vendor/swagger-ui/swagger-ui.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%23f5a524'/></svg>">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot" id="conn"></span>STREAMCASTER</div>
+  <nav class="tabs">
+    <button data-tab="streams" class="active">Streamer</button>
+    <button data-tab="restreamer">ReStreamer</button>
+    <button data-tab="media">Media library</button>
+    <button data-tab="schedule">Schedule</button>
+    <button data-tab="settings">Settings</button>
+    <button data-tab="about">About</button>
+    <button data-tab="api">API</button>
+  </nav>
+  <button class="theme-btn" id="theme-btn" type="button" title="Switch light / dark theme"><span class="ico" id="theme-ico"></span><span id="theme-label"></span></button>
+  <div class="clock mono"><b id="clock-local">--:--:--</b><br><span class="muted" id="clock-utc">UTC --:--:--</span></div>
+</header>
+
+<main>
+  <!-- telemetry -->
+  <section class="tiles">
+    <div class="tile click" data-pop="cpu" title="CPU & memory details"><div class="k">CPU</div><div class="v" id="t-cpu">–</div><div class="sub" id="t-cpu-sub">&nbsp;</div><canvas id="sp-cpu"></canvas></div>
+    <div class="tile click" data-pop="cpu" title="CPU & memory details"><div class="k">Memory</div><div class="v" id="t-mem">–</div><div class="sub" id="t-mem-sub">&nbsp;</div><canvas id="sp-mem"></canvas></div>
+    <div class="tile click" data-pop="disk" title="Disk details"><div class="k">Disk · media</div><div class="v" id="t-disk">–</div><div class="sub" id="t-disk-sub">&nbsp;</div><canvas id="sp-disk"></canvas></div>
+    <div class="tile click" data-pop="net" title="Network details"><div class="k">Network TX / RX</div><div class="v" id="t-net">–</div><div class="sub" id="t-net-sub">&nbsp;</div><canvas id="sp-net"></canvas></div>
+    <div class="tile"><div class="k">Streams</div><div class="v" id="t-streams">–</div><div class="sub" id="t-streams-sub">&nbsp;</div><div class="meter"><i id="m-streams"></i></div></div>
+    <div class="tile"><div class="k">Bandwidth budget</div><div class="v" id="t-bw">–</div><div class="sub" id="t-bw-sub">&nbsp;</div><div class="meter"><i id="m-bw"></i></div></div>
+  </section>
+
+  <!-- streams -->
+  <section id="tab-streams">
+    <div class="head"><h2>Streamer</h2><span class="muted" id="streams-count"></span><span class="grow"></span>
+      <button class="btn" id="btn-stop-all">Stop all</button>
+      <button class="btn primary" id="btn-new">+ New stream</button></div>
+    <div class="streams" id="streams"></div>
+  </section>
+
+  <!-- restreamer -->
+  <section id="tab-restreamer" class="hidden">
+    <div class="head"><h2>ReStreamer</h2><span class="muted" id="rs-count"></span><span class="grow"></span>
+      <button class="btn primary" id="btn-rs-new">+ New restream</button></div>
+    <p class="muted" style="margin:-4px 0 14px;font-size:16px">Pull HLS / DASH (highest-quality variant), SRT or multicast and push it out as multicast or SRT. Restreams share the stream and bandwidth limits with playouts.</p>
+    <div class="streams" id="restreams"></div>
+  </section>
+
+  <!-- media -->
+  <section id="tab-media" class="hidden">
+    <div class="head"><h2>Media library</h2><span class="muted mono" id="media-root"></span><span class="grow"></span>
+      <button class="btn" id="btn-mkdir">New folder</button>
+      <label class="btn primary">Upload files<input type="file" id="file-input" multiple hidden></label></div>
+    <div class="lib">
+      <div>
+        <div class="drop" id="drop">Drop .ts / .mpg / .mp4 / .mkv files here to upload into the current folder</div>
+        <div class="uploads" id="uploads"></div>
+        <div class="card">
+          <div class="panel" style="padding-bottom:6px"><div class="crumbs" id="crumbs"></div></div>
+          <table><thead><tr><th>Name</th><th class="num">Size</th><th>Modified</th><th></th></tr></thead><tbody id="media-list"></tbody></table>
+        </div>
+      </div>
+      <div class="card panel" id="media-info"><h3>File details</h3><p class="muted">Select a file to inspect codecs, resolution, bitrate and duration.</p></div>
+    </div>
+  </section>
+
+  <!-- schedule -->
+  <section id="tab-schedule" class="hidden">
+    <div class="head"><h2>Upcoming events</h2><span class="grow"></span></div>
+    <div class="card" style="margin-bottom:18px"><table><thead><tr><th>When (local)</th><th>Stream</th><th>Event</th><th>Detail</th><th></th></tr></thead><tbody id="sched-upcoming"></tbody></table></div>
+    <div class="head"><h2>Replacement history</h2></div>
+    <div class="card"><table><thead><tr><th>Scheduled</th><th>Stream</th><th>File</th><th>Status</th><th>Applied</th><th>Note</th></tr></thead><tbody id="sched-history"></tbody></table></div>
+  </section>
+
+  <!-- system -->
+  <!-- API (Swagger UI, rendered inside the site) -->
+  <section id="tab-api" class="hidden">
+    <div id="swagger" class="swagger-host"><p class="muted">Loading API…</p></div>
+  </section>
+
+  <!-- settings: NTP + backup/restore -->
+  <section id="tab-settings" class="hidden">
+    <div class="head"><h2>Time synchronisation (NTP)</h2><span class="pill" id="ntp-pill">–</span><span class="grow"></span></div>
+    <div class="sys" style="margin-bottom:22px">
+      <div class="card panel">
+        <form id="ntp-form" autocomplete="off">
+          <label class="check" style="margin-bottom:12px"><input type="checkbox" name="enabled"> Enable NTP</label>
+          <div class="grid">
+            <label class="f s2">Primary server<input name="primary" placeholder="time.example.com or 10.0.0.1[:port]"></label>
+            <label class="f s2">Backup server<input name="backup" placeholder="pool.ntp.org"></label>
+            <label class="f s2">Mode<select name="mode"><option value="monitor">Monitor only (don't touch the clock)</option><option value="sync">Sync — set the system clock</option></select></label>
+            <label class="f s2">Alarm if offset exceeds (ms)<input name="max_offset_ms" type="number" min="1"></label>
+          </div>
+          <div class="hint" id="ntp-hint">Both servers are polled. The primary is used while it answers; if it stops, the backup takes over after ~8 missed polls (about 2–3 minutes, the clock coasts on its trained frequency meanwhile) and the primary is reselected as soon as it is back. Sync mode sets the HOST clock (the container shares its kernel) and needs <span class="mono">cap_add: [SYS_TIME]</span>. If the host already runs an NTP client, use Monitor only.</div>
+          <div style="margin-top:12px"><button class="btn primary" type="submit">Save &amp; apply</button></div>
+        </form>
+      </div>
+      <div class="card panel"><h3>Status <span class="muted mono" id="ntp-mode"></span></h3>
+        <div id="ntp-alarm" class="reason hidden"></div>
+        <dl class="kv" id="ntp-tracking"></dl>
+        <table style="margin-top:10px"><thead><tr><th>Role</th><th>Server</th><th>State</th><th class="num">Reach</th><th class="num">Offset</th><th class="num">Jitter</th><th class="num">Stratum</th></tr></thead><tbody id="ntp-sources"></tbody></table>
+      </div>
+    </div>
+
+    <div class="head"><h2>Backup &amp; restore</h2><span class="grow"></span>
+      <a class="btn" id="bk-download" href="/api/backup/download">Download config backup</a>
+      <label class="btn">Restore from file…<input type="file" id="bk-upload" hidden accept=".tar,.gz,.enc"></label>
+    </div>
+    <div class="sys">
+      <div class="card panel">
+        <h3>Backup server (SSH / SCP)</h3>
+        <form id="bk-form" autocomplete="off">
+          <div class="grid">
+            <label class="f s2">Host<input name="host" placeholder="backup.example.com"></label>
+            <label class="f">Port<input name="port" type="number" min="1" max="65535"></label>
+            <label class="f">User<input name="user"></label>
+            <label class="f s2">Authentication<select name="auth"><option value="key">SSH key (recommended)</option><option value="password">Password</option></select></label>
+            <label class="f s2" data-auth="password">SSH password<input name="password" type="password" autocomplete="new-password" placeholder="enter password"></label>
+            <label class="f s4">Remote folder<input name="path" placeholder="streamcaster-backups (relative to the user's home)"></label>
+            <label class="check s2"><input type="checkbox" name="include_certs"> Include TLS certificate</label>
+            <label class="check s2"><input type="checkbox" name="include_media"> Include media files</label>
+            <label class="check s4"><input type="checkbox" name="encrypt"> Encrypt at rest (AES-256)</label>
+            <label class="f s4">Encryption passphrase<input name="passphrase" type="password" minlength="10" placeholder="unchanged"></label>
+            <label class="f">Schedule<select name="schedule"><option value="off">Manual only</option><option value="daily">Daily at…</option><option value="interval">Every N hours</option></select></label>
+            <label class="f">Time (daily)<input name="time" type="time"></label>
+            <label class="f">Every (hours)<input name="interval_h" type="number" min="1" max="168"></label>
+            <label class="f">Keep last<input name="keep" type="number" min="1" max="1000"></label>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary" type="submit">Save</button>
+            <button class="btn" type="button" id="bk-keyscan">Check host key</button>
+            <button class="btn" type="button" id="bk-test">Test connection</button>
+            <button class="btn go" type="button" id="bk-run">Back up now</button>
+          </div>
+        </form>
+        <div data-auth="key">
+        <div class="hint" style="margin-top:14px">Add this server's public key to <span class="mono">~/.ssh/authorized_keys</span> of the backup user:</div>
+        <div class="row" style="margin-top:6px"><pre class="log" id="bk-pubkey" style="max-height:none;white-space:pre-wrap;user-select:all"></pre>
+          <button class="btn sm" id="bk-copykey" type="button">Copy</button></div>
+        </div>
+        <div data-auth="password" class="hint" style="margin-top:14px">Password login: the backup server must allow <span class="mono">PasswordAuthentication</span>. The password is stored in the configuration database (so scheduled backups can run) and is never shown again; turn on <b>Encrypt at rest</b> so backup files don't carry it in the clear. Key authentication is more secure.</div>
+        <div id="bk-hostkey" class="hint"></div>
+      </div>
+      <div class="card panel">
+        <h3>Current job</h3>
+        <div id="bk-job" class="muted">No backup or restore running.</div>
+        <h3 style="margin-top:18px">Backups on server <button class="btn sm ghost" id="bk-refresh" type="button">Refresh</button></h3>
+        <table><thead><tr><th>Backup</th><th class="num">Size</th><th>Contents</th><th></th></tr></thead><tbody id="bk-list"><tr><td colspan="4" class="muted">Press Refresh to list.</td></tr></tbody></table>
+        <h3 style="margin-top:18px">History</h3>
+        <table><thead><tr><th>When</th><th>Op</th><th>Result</th></tr></thead><tbody id="bk-history"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- about -->
+  <section id="tab-about" class="hidden">
+    <div class="about-hero card panel">
+      <div><div class="about-name">StreamCaster <span class="mono muted" id="ab-version"></span></div>
+        <div class="muted">File playout, live restreaming and stream analysis for broadcast IP networks — multicast UDP / RTP (SMPTE ST 2022-2), SRT, HLS and MPEG-DASH.</div></div>
+      <div class="about-links">
+        <a class="btn primary" href="#api" data-go="api">Open API</a>
+        <a class="btn" href="/openapi.json" target="_blank" rel="noopener">OpenAPI JSON</a>
+      </div>
+    </div>
+    <div class="sys" style="margin-top:14px">
+      <div class="card panel"><h3>This server</h3><dl class="kv" id="ab-host"></dl></div>
+      <div class="card panel"><h3>Standards &amp; protocols</h3><ul class="ab-list" id="ab-standards"></ul></div>
+    </div>
+    <div class="card panel" style="margin-top:14px"><h3>Software components</h3>
+      <table><thead><tr><th>Component</th><th>Version</th><th>Used for</th><th>License</th></tr></thead><tbody id="ab-components"></tbody></table>
+      <div class="hint" style="margin-top:10px">FFmpeg is the static GPL build by BtbN (linked from ffmpeg.org). Swagger UI is served from this server, so the API page works without internet access. Versions are read from the running binaries.</div>
+    </div>
+    <div class="card panel" style="margin-top:14px"><h3>Using the API</h3>
+      <div class="muted" style="line-height:1.6">Everything in this UI is available over HTTP/JSON. Open the <a href="#api" data-go="api">API</a> page, click <b>Authorize</b> if the server has a login, then <b>Try it out</b> on any operation. To schedule a stream: <span class="mono">POST /api/streams</span> with <span class="mono">start_at</span> / <span class="mono">stop_at</span>, then <span class="mono">POST /api/streams/{id}/start</span> to arm it. From scripts:</div>
+      <pre class="log" style="margin-top:8px">curl -u USER:PASS -X POST http://HOST:8080/api/streams -H 'content-type: application/json' \
+  -d '{"name":"Morning loop","file":"promos/am.ts","loops":0,
+       "start_at":"2026-10-07T06:00:00-07:00","stop_at":"2026-10-07T12:00:00-07:00",
+       "multicast":{"enabled":true,"protocol":"rtp","address":"239.1.1.10","port":5004}}'
+curl -u USER:PASS -X POST http://HOST:8080/api/streams/1/start</pre>
+    </div>
+  </section>
+</main>
+
+<div id="modal-root"></div>
+<div id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
