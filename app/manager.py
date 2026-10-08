@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 import psutil
 
-from . import db, settings, srt
+from . import db, security, settings, srt
 from .models import StreamConfig
 from .probe import probe
 
@@ -90,7 +90,7 @@ class Runtime:
         self.last_exit: Optional[int] = None
 
     def add_log(self, line: str) -> None:
-        self.log.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {line}")
+        self.log.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {security.redact(line)}")
 
     @property
     def active(self) -> bool:
@@ -679,7 +679,7 @@ class Manager:
         pos = out_s % dur if dur else out_s
         return {
             "id": sid,
-            "config": cfg,
+            "config": security.mask_config(cfg),
             "desired": s["desired"],
             "state": r.state,
             "reason": r.reason,

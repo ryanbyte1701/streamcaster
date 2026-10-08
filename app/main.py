@@ -14,12 +14,11 @@ from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from . import db, metrics, settings
+from . import db, metrics, security, settings
 from .analysis import analysis
 from .backup import BackupError, backup
 from .manager import manager, media_path, port_for
@@ -31,7 +30,7 @@ from .ntp import ntp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 STATIC = Path(__file__).parent / "static"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 sysmetrics: Optional[metrics.SystemMetrics] = None
 
 
@@ -47,6 +46,7 @@ async def _sampler():
 async def lifespan(_: FastAPI):
     global sysmetrics
     settings.ensure_dirs()
+    security.creds.load()
     db.init()
     sysmetrics = metrics.SystemMetrics()
     _wire()
@@ -122,8 +122,11 @@ API_DESCRIPTION = """
 Control everything the web UI does: media, playouts and their schedules, the ReStreamer, analysis,
 NTP and backups. **Try it out** on any operation sends a real request to this server.
 
-**Authentication** — if the server has a login (`AUTH_USER`/`AUTH_PASS`), click **Authorize** and
-enter it (HTTP Basic). From scripts: `curl -u user:pass ...`.
+**Authentication** — click **Authorize** and enter the server login (HTTP Basic: `AUTH_USER`/`AUTH_PASS`,
+or the generated `admin` password from the container log). From scripts: `curl -u user:pass ...`.
+Browser requests that change something must come from this server's own pages (cross-site requests
+are refused); scripts and curl are not affected. SRT passphrases are never returned: they read
+`********`, and sending `********` back keeps the stored value.
 
 ### Schedule a stream
 1. `GET /api/media` — find the file (paths are relative to the media folder).
@@ -186,11 +189,14 @@ async def validation_exc(_: Request, exc: RequestValidationError):
         msg = str(er.get("msg", "")).replace("Value error, ", "")
         parts.append(f"{loc}: {msg}" if loc else msg)
     return JSONResponse({"detail": "; ".join(parts) or "invalid request"}, status_code=422)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
-# Paths that skip auth and the HTTPS redirect: media players and the container healthcheck.
+# Paths that skip the login and the HTTPS redirect: media players and the container healthcheck.
 PUBLIC = ("/live/", "/healthz")
+UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
+LIVE_CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+             "Access-Control-Allow-Headers": "Range", "Access-Control-Expose-Headers": "Content-Length, Content-Range",
+             "Access-Control-Max-Age": "600"}
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -198,36 +204,57 @@ async def healthz():
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- optional basic auth
-@app.middleware("http")
-async def auth(request: Request, call_next):
-    if settings.AUTH_USER and not request.url.path.startswith(PUBLIC):
-        hdr = request.headers.get("authorization", "")
-        ok = False
-        if hdr.lower().startswith("basic "):
-            try:
-                u, _, p = base64.b64decode(hdr[6:]).decode().partition(":")
-                ok = secrets.compare_digest(u, settings.AUTH_USER) and secrets.compare_digest(p, settings.AUTH_PASS)
-            except Exception:  # noqa: BLE001
-                ok = False
-        if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="StreamCaster"'})
-    return await call_next(request)
+def _secure(resp: Response) -> Response:
+    for k, v in security.SECURITY_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    return resp
 
 
-# Registered after auth so it runs first (Starlette runs the last-added middleware outermost).
 @app.middleware("http")
-async def https_redirect(request: Request, call_next):
-    """Optionally bounce the UI/API to HTTPS. /live (HLS/DASH) stays on plain HTTP for players."""
-    if (settings.HTTP_REDIRECT and settings.HTTPS_ENABLED and request.url.scheme == "http"
-            and not request.url.path.startswith(PUBLIC)):
+async def guard(request: Request, call_next):
+    """Every HTTP request: host allow-list, optional HTTPS redirect, CORS for /live only,
+    login, cross-site (CSRF) check, security headers."""
+    path = request.url.path
+    hdrs = request.headers
+    if not security.host_allowed(hdrs.get("host", "")):
+        return _secure(Response("unknown host name — add it to ALLOWED_HOSTS", status_code=421))
+
+    public = path.startswith(PUBLIC)
+    if (settings.HTTP_REDIRECT and settings.HTTPS_ENABLED and request.url.scheme == "http" and not public):
         host = (request.url.hostname or "localhost")
         if ":" in host:
             host = f"[{host}]"
         port = "" if settings.HTTPS_PORT == 443 else f":{settings.HTTPS_PORT}"
         q = f"?{request.url.query}" if request.url.query else ""
-        return RedirectResponse(f"https://{host}{port}{request.url.path}{q}", status_code=308)
-    return await call_next(request)
+        return RedirectResponse(f"https://{host}{port}{path}{q}", status_code=308)
+
+    if path.startswith("/live/"):
+        # HLS/DASH players on any site may pull the live outputs (read-only, no cookies/credentials)
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=LIVE_CORS)
+        resp = await call_next(request)
+        resp.headers.update(LIVE_CORS)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    if not public and not security.creds.check_header(hdrs.get("authorization", "")):
+        return _secure(Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="StreamCaster"'},
+                                content="login required"))
+
+    # CSRF: browsers attach the saved login to requests other sites trigger, so state-changing
+    # requests must come from this UI's own origin (scripts/curl send no Origin and pass).
+    if request.method in UNSAFE and security.cross_site_request(hdrs):
+        return _secure(JSONResponse({"detail": "cross-site request refused"}, status_code=403))
+
+    try:
+        resp = await call_next(request)
+    except Exception:  # noqa: BLE001  (unhandled error: generic 500, details only in the log)
+        logging.getLogger("streamcaster").exception("unhandled error on %s %s", request.method, path)
+        resp = JSONResponse({"detail": "internal error — see the container log"}, status_code=500)
+    _secure(resp)
+    if path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
 
 
 def _err(e: Exception, code: int = 400):
@@ -298,6 +325,13 @@ async def get_metrics():
     return {"system": sysmetrics.snapshot, "summary": _summary()}
 
 
+@app.get("/api/session")
+async def session():
+    """Who is logged in, plus a short-lived token for the live-telemetry WebSocket (`/ws?token=...`)."""
+    return {"user": security.creds.user or None, "login": security.creds.source,
+            "ws_token": security.ws_token(), "ws_token_ttl_s": security.WS_TOKEN_TTL}
+
+
 # ---------------------------------------------------------------- about
 _versions_cache: Optional[dict] = None
 _started = time.time()
@@ -328,6 +362,7 @@ def _collect_versions() -> dict:
     ff = _cmd_version([settings.FFMPEG, "-hide_banner", "-version"], r"ffmpeg version")
     ff = re.sub(r"\s*Copyright.*", "", ff)
     sw = (STATIC / "vendor" / "swagger-ui" / "VERSION")
+    hj = (STATIC / "vendor" / "hls.js" / "VERSION")
     return {
         "components": [
             {"name": "FFmpeg / ffprobe", "version": ff.replace("ffmpeg version ", ""), "role": "playout, transcode, HLS/DASH, RTP/UDP mux, analysis decode", "license": "GPL v3 (this build includes x264 and other GPL components)"},
@@ -341,6 +376,7 @@ def _collect_versions() -> dict:
             {"name": "Pydantic", "version": pkg("pydantic"), "role": "configuration validation", "license": "MIT"},
             {"name": "psutil", "version": pkg("psutil"), "role": "system metrics", "license": "BSD"},
             {"name": "Swagger UI", "version": sw.read_text().strip() if sw.exists() else "–", "role": "interactive API page (/docs), served locally", "license": "Apache 2.0"},
+            {"name": "hls.js", "version": hj.read_text().strip() if hj.exists() else "–", "role": "HLS preview player in the browser, served locally", "license": "Apache 2.0"},
         ],
     }
 
@@ -482,6 +518,13 @@ async def delete_media(path: str):
 
 
 # ---------------------------------------------------------------- streams
+def _no_mask(body: dict) -> dict:
+    """A new object can't say 'keep the stored passphrase' — there is none."""
+    if any(b.get("passphrase") == security.MASK for b in security.srt_blocks(body)):
+        raise HTTPException(400, "enter the SRT passphrase (a copied stream doesn't include it)")
+    return body
+
+
 def _get(sid: int) -> dict:
     s = db.get_stream(sid)
     if not s:
@@ -513,7 +556,7 @@ async def create_stream(body: StreamConfig):
     """Create a playout. Set `start_at` / `stop_at` to schedule it, then call **`POST /api/streams/{id}/start`**:
     with a future `start_at` the stream is *armed* and starts on its own; otherwise it starts now."""
     async with manager._lock:
-        cfg = _validate(None, body.model_dump(mode="json"))
+        cfg = _validate(None, _no_mask(body.model_dump(mode="json")))
         sid = db.create_stream(cfg.model_dump(mode="json"))
         await manager._refresh_info(sid, cfg)
         return manager.describe(db.get_stream(sid))
@@ -529,8 +572,7 @@ async def update_stream(sid: int, body: StreamConfig):
     """Replace a playout's configuration (send the full object). A running stream restarts with the new settings."""
     body = body.model_dump(mode="json")
     async with manager._lock:
-        _get(sid)
-        cfg = _validate(sid, body)
+        cfg = _validate(sid, security.unmask_config(body, _get(sid)["config"]))
         r = manager.runtime(sid)
         if r.active:
             await manager._refresh_info(sid, cfg)
@@ -671,7 +713,7 @@ async def list_restreams():
 async def create_restream(body: RestreamConfig):
     """Create a restream (live input -> live output). Start it with `POST /api/restreams/{id}/start`."""
     async with restreamer.lock:
-        cfg = _rs_validate(None, body.model_dump(mode="json"))
+        cfg = _rs_validate(None, _no_mask(body.model_dump(mode="json")))
         rid = db.create_restream(cfg.model_dump(mode="json"))
         return _restream_view(db.get_restream(rid))
 
@@ -686,8 +728,7 @@ async def update_restream(rid: int, body: RestreamConfig):
     """Replace a restream's configuration (full object). A running restream restarts."""
     body = body.model_dump(mode="json")
     async with restreamer.lock:
-        _rs_get(rid)
-        cfg = _rs_validate(rid, body)
+        cfg = _rs_validate(rid, security.unmask_config(body, _rs_get(rid)["config"]))
         db.update_restream(rid, cfg.model_dump(mode="json"))
         restreamer.runtime(rid).selection = None
         await restreamer.restart(rid)
@@ -976,6 +1017,16 @@ def _tag_routes() -> None:
 # ---------------------------------------------------------------- websocket telemetry
 @app.websocket("/ws")
 async def ws(sock: WebSocket):
+    """Live telemetry for the UI. Needs `?token=` from `GET /api/session` (or the login header), and
+    a same-origin browser — HTTP middleware doesn't run for WebSockets, so it's checked here."""
+    h = sock.headers
+    ok = (security.host_allowed(h.get("host", ""))
+          and not security.cross_site_request(h)
+          and (security.ws_token_ok(sock.query_params.get("token", ""))
+               or (security.creds.enabled and security.creds.check_header(h.get("authorization", "")))))
+    if not ok:
+        await sock.close(code=4401)
+        return
     await sock.accept()
     try:
         while True:

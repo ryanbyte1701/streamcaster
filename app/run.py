@@ -7,6 +7,7 @@ is generated (covering the hostname and every host IPv4 address).
 import asyncio
 import contextlib
 import logging
+import os
 import signal
 import socket
 import subprocess
@@ -14,7 +15,7 @@ import sys
 
 import uvicorn
 
-from . import metrics, settings
+from . import metrics, privdrop, settings
 
 log = logging.getLogger("streamcaster.run")
 
@@ -34,8 +35,15 @@ def ensure_cert() -> None:
         return
     if cert.exists() != key.exists():
         sys.exit(f"HTTPS: found only one of {cert} / {key}; provide both or neither")
-    cert.parent.mkdir(parents=True, exist_ok=True)
-    key.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cert.parent.mkdir(parents=True, exist_ok=True)
+        key.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        sys.exit(f"HTTPS: cannot create {cert.parent}: {e}")
+    for d in {cert.parent, key.parent}:
+        if not os.access(d, os.W_OK):
+            sys.exit(f"HTTPS: no certificate yet and {d} is not writable by uid {os.geteuid()} — "
+                     f"put cert.pem/key.pem there, or make the folder writable (PUID/PGID)")
     host = socket.gethostname()
     san = [f"DNS:{host}", "DNS:localhost"] + [f"IP:{i['ip']}" for i in metrics.interfaces()]
     log.warning("HTTPS: no certificate found, generating a self-signed one (%s)", ", ".join(san))
@@ -50,6 +58,7 @@ def ensure_cert() -> None:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    privdrop.drop()             # root -> PUID/PGID before anything else touches files or sockets
     if not (settings.HTTP_ENABLED or settings.HTTPS_ENABLED):
         sys.exit("Both HTTP_ENABLED and HTTPS_ENABLED are false — nothing to serve")
 

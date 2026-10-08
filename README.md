@@ -4,6 +4,8 @@ File playout server and live restreamer for broadcast IP networks, in one Docker
 
 StreamCaster plays `.ts`, `.mpg`, `.mp4`, `.mkv` and other files from a folder on the host and streams them in real time. Outputs are **multicast (UDP or RTP / SMPTE ST 2022-2)**, **SRT**, **HLS** and **MPEG-DASH**. A web UI handles files, start/stop schedules, loops, scheduled file replacement, live restreams, stream quality analysis, NTP, backups and live host metrics. A full REST API covers the same functions.
 
+What's new in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ![Streamer page, dark theme](docs/screenshots/streamer-dark.png)
 
 ## Highlights
@@ -45,17 +47,32 @@ This shows file and track info, the live ffmpeg log, the analysis score with ded
 | Host | Linux, x86-64 or ARM64. Host networking is required, so Docker Desktop on macOS/Windows can't send multicast to the LAN |
 | Docker | Docker Engine 24+ with the Compose plugin (`docker compose`). Portainer stacks also work (see below) |
 | Network | A NIC on the network that should receive multicast. For multicast across routers, IGMP/PIM must be configured there |
-| Build | Internet access at build time (Debian packages, PyPI, FFmpeg 9.0 static build from GitHub). Not needed at run time |
+| Build | Internet access at build time (this GitHub repo, Debian packages, PyPI, FFmpeg 9.0 static build). Not needed at run time. A GitHub token while the repo is private (step 1) |
 | CPU | Passthrough uses very little CPU. Transcoding is about 1 core per HD stream, and analysis 5–10 % of a core per analyzed stream |
 
-### 1. Get the code
+### 1. Get the compose file and a GitHub token
+
+`docker-compose.yaml` builds the image **straight from this GitHub repository**, so the compose file is all you need on the host. You don't need a clone or a local `Dockerfile`.
 
 ```bash
-git clone https://github.com/ryanbyte1701/streamcaster.git
-cd streamcaster
+mkdir -p ~/streamcaster && cd ~/streamcaster
+# download docker-compose.yaml from the repo (GitHub → docker-compose.yaml → Download raw file) into this folder
 ```
 
-Run every `docker` command from this folder, because it holds the `Dockerfile` and `docker-compose.yaml`. Running from anywhere else causes `failed to read dockerfile: open Dockerfile: no such file or directory`.
+The repository is private, so the builder needs a **GitHub token** to fetch it:
+
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Repository access: **Only select repositories → streamcaster**. Permissions: **Contents: Read-only**.
+3. Save it next to the compose file. It's used only to fetch the code and isn't stored in the image:
+
+```bash
+echo 'GITHUB_TOKEN=github_pat_xxxxxxxx' > .env
+chmod 600 .env
+```
+
+The compose file builds `#main` (the latest release). To pin a release, change the end of `context:` to a tag such as `#v1.6.0`. If the repository is ever made public, delete the `secrets:` lines and no token is needed.
+
+**Prefer building from a local clone?** `git clone` the repo, then replace the `build:` block in `docker-compose.yaml` with `build: .`. Run the commands below from the repo folder.
 
 ### 2. Point it at your media
 
@@ -68,7 +85,13 @@ Edit the **left side** of the media volume in `docker-compose.yaml`:
       - ./certs:/certs             # HTTPS certificate
 ```
 
-The host folder must exist and be readable. Files can also be uploaded later from the **Media library** page.
+The host folder must exist. StreamCaster runs as user/group **1000:1000** (`PUID`/`PGID` in the compose file), so give that user write access if you want uploads, new folders and deletes from the UI:
+
+```bash
+sudo chown -R 1000:1000 /srv/media        # or set PUID/PGID to the folder's current owner
+```
+
+Read-only works too: browsing and playout only need read access. `./data/db` and `./certs` are fixed up automatically on start.
 
 ### 3. Review the settings (optional)
 
@@ -78,7 +101,8 @@ All settings are environment variables in `docker-compose.yaml`. The common ones
 |---|---|---|
 | `HTTP_PORT` / `HTTPS_PORT` | `8080` / `8443` | Web UI, API and HLS/DASH ports |
 | `HTTPS_ENABLED` | `true` | Serve HTTPS too (self-signed cert generated if none is provided) |
-| `AUTH_USER` / `AUTH_PASS` | empty | Turn on a login for the UI and API. `/live/*` stays public for players |
+| `AUTH_USER` / `AUTH_PASS` | empty | Your login for the UI and API. Empty = a random password is generated on first start (see step 5). `/live/*` stays public for players |
+| `PUID` / `PGID` | `1000` / `1000` | User/group the app runs as. Match your media folder's owner |
 | `MAX_STREAMS` / `MAX_MBPS` | `20` / `500` | Limits for playouts + restreams combined |
 | `TZ` | `America/Phoenix` | Container time zone (logs). The UI shows schedule times in the browser's own time zone |
 
@@ -91,7 +115,7 @@ docker compose up -d --build
 docker compose logs -f streamcaster      # Ctrl-C to stop following
 ```
 
-The first build takes a few minutes because it downloads FFmpeg 9.0 and verifies its checksum. When the log shows `Uvicorn running on http://0.0.0.0:8080`, it's up.
+The first build takes a few minutes: it fetches the code from GitHub, then downloads FFmpeg 9.0 and verifies its checksum. When the log shows `Uvicorn running on http://0.0.0.0:8080`, it's up.
 
 Check health from the host:
 
@@ -99,10 +123,19 @@ Check health from the host:
 curl http://localhost:8080/healthz       # → {"ok":true}
 ```
 
-### 5. Open the UI
+### 5. Open the UI and log in
 
 - `http://<host-ip>:8080`
 - `https://<host-ip>:8443` (a self-signed certificate triggers a one-time browser warning)
+
+If you didn't set `AUTH_USER`/`AUTH_PASS`, the user is `admin` and the password was generated on first start:
+
+```bash
+docker compose logs streamcaster | grep -A1 "generated a login"
+sudo cat ./data/db/credentials.json       # it's also kept here
+```
+
+To choose your own, set `AUTH_USER` and `AUTH_PASS` in `docker-compose.yaml` and run `docker compose up -d`.
 
 ### 6. First stream
 
@@ -124,7 +157,13 @@ StreamCaster also uses loopback UDP ports 44000–49999 internally. They never l
 
 ### Deploying with Portainer
 
-Use **Stacks → Add stack → Repository**. Set the repository URL to this repo, the compose path to `docker-compose.yaml`, and adjust the media volume path. Portainer builds the image from the cloned repo. If you paste the compose file into the web editor instead, Portainer has no `Dockerfile` to build from. In that case, build the image on the host first (`docker build -t streamcaster:latest .` from the repo folder) and delete the `build: .` line from the pasted file.
+Use **Stacks → Add stack → Web editor** and paste `docker-compose.yaml`. The compose file builds from GitHub itself, so Portainer doesn't need the code. Then:
+
+1. Under **Environment variables**, add `GITHUB_TOKEN` with your token (step 1).
+2. Change the volume paths to absolute host paths (below).
+3. Click **Deploy the stack**.
+
+To update later, open the stack and click **Update the stack** (tick **Re-pull image and redeploy** if shown). It rebuilds from the latest `main`.
 
 Absolute host paths are safest in Portainer:
 
@@ -138,25 +177,33 @@ Absolute host paths are safest in Portainer:
 ### Updating
 
 ```bash
-cd streamcaster
-git pull
-docker compose build --no-cache          # picks up the newest FFmpeg 9.0.x and Debian security fixes
-docker compose up -d
+cd ~/streamcaster                        # the folder with docker-compose.yaml and .env
+docker compose up -d --build             # fetches the latest commit from GitHub and rebuilds what changed
 ```
 
+To also pick up the newest FFmpeg 9.0.x and Debian security fixes, force a full rebuild: `docker compose build --no-cache && docker compose up -d`.
+
 Settings and streams live in `./data/db`, and streams that were on air resume automatically. Before a major update, use **Settings → Download config backup** to keep a copy.
+
+**Upgrading from 1.5.0 (before the security update):** the container now runs as user 1000 and requires a login, and the compose file builds from GitHub. Replace your compose file with the new one (keep your volume paths and settings) and add the `.env` token from step 1. Check the new `PUID`/`PGID`, `AUTH_*`, `cap_drop`/`cap_add` and `security_opt` entries in `docker-compose.yaml` (merge them into your copy if you changed it), then run `sudo chown -R 1000:1000 <media folder>` if you upload from the UI. Get the generated password as in step 5.
 
 ### Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `open Dockerfile: no such file or directory` | Run the command from the repo folder, or use a Portainer *Repository* stack |
+| `open Dockerfile: no such file or directory` | Your compose file still says `build: .`. Use the current `docker-compose.yaml`, which builds from GitHub, or run it from a clone of the repo |
+| `could not read Username for 'https://github.com'` during build | The GitHub token is missing or can't read the repo. Check `GITHUB_TOKEN` in `.env` (or the Portainer stack variables) and the token's repository access |
 | Port already in use on start | Something else on the host uses 8080/8443. Change `HTTP_PORT` / `HTTPS_PORT` |
 | Multicast plays on the host but not elsewhere | Select the right egress interface in the stream, and check switch IGMP snooping/querier and router PIM |
 | Choppy multicast in VLC over Wi-Fi | Wi-Fi sends multicast at a low basic rate. Test from a wired PC. Keep **CBR** on (the default) |
 | HLS/DASH won't play in a browser | Browsers need H.264/HEVC + AAC. Switch the stream to **Transcode** |
 | Stream shows **BLOCKED** | It would exceed `MAX_STREAMS` / `MAX_MBPS`. It starts by itself once capacity frees up, or you can raise the limits |
-| NTP stays in Monitor mode | `cap_add: [SYS_TIME]` is missing from the compose file |
+| NTP stays in Monitor mode | `SYS_TIME` is missing from `cap_add` in the compose file |
+| Browser keeps asking for a login | Use `admin` and the generated password (step 5), or the `AUTH_USER`/`AUTH_PASS` you set |
+| Uploads/deletes fail with "Permission denied" | The media folder isn't writable by `PUID`: `sudo chown -R 1000:1000 <media folder>` (the log warns about this at start) |
+| "cross-site request refused" (403) | Something called the API from another web page. Add that page's origin to `ALLOWED_ORIGINS` if it's yours |
+| "unknown host name" (421) | `ALLOWED_HOSTS` is set and doesn't include the name you used. Add it |
+| Container won't start after setting `HTTPS_PORT: 443` | Add `NET_BIND_SERVICE` to `cap_add` |
 
 ---
 
@@ -299,10 +346,31 @@ All settings live in the compose file: `environment:` for app settings, `volumes
 | `TLS_CERT` / `TLS_KEY` | `/certs/cert.pem` / `/certs/key.pem` | Certificate files, from the `./certs` volume |
 | `HTTP_REDIRECT` | `false` | Redirect UI/API visits on HTTP to HTTPS (`/live` and `/healthz` are never redirected) |
 | `MAX_STREAMS` / `MAX_MBPS` | `20` / `500` | Limits |
-| `AUTH_USER` / `AUTH_PASS` | empty | Optional basic auth for UI and API (`/live/*` stays public) |
+| `AUTH_USER` / `AUTH_PASS` | empty | Login for UI and API (HTTP Basic; `/live/*` stays public). Empty = generated `admin` password, kept in `data/db/credentials.json` |
+| `AUTH_DISABLED` | `false` | `true` turns the login off (not recommended) |
+| `ALLOWED_HOSTS` | empty | Host names the UI may be reached by, comma-separated (blocks DNS rebinding). Empty = any; localhost is always allowed |
+| `ALLOWED_ORIGINS` | empty | Other web origins allowed to call the API from a browser |
+| `PUID` / `PGID` | `1000` / `1000` | User/group the app runs as (`0` = root, not recommended) |
 | `RTP_PORT_BASE` … | `44000` – `49000` | Internal loopback port blocks: playout RTP sender, playout SRT relay, playout analysis tap, restream relay, restream tap, restream RTP input. Only change these if something else on the host uses 44000–49999 |
 | `tmpfs: /data/out:size=2g` | `2g` | RAM for HLS/DASH segments |
 | `TZ` | `America/Phoenix` | Container time zone (logs) |
+
+## Security
+
+Built-in protections (security review, October 2026):
+
+* **Login on by default.** Without `AUTH_USER`/`AUTH_PASS` a random `admin` password is generated (see Setup step 5). Only `/live/*` (HLS/DASH for players) and `/healthz` are public. Set `AUTH_DISABLED=true` to turn it off on a fully trusted network.
+* **Live telemetry socket** (`/ws`) needs a short-lived token that the UI fetches over the authenticated API, and only accepts the app's own pages.
+* **Cross-site protection.** The API only allows browser calls from its own origin (plus `ALLOWED_ORIGINS`): cross-site requests that change anything get 403, and no other website can read API responses. Scripts and curl send no `Origin` and are unaffected. CORS is open only for `/live/*`.
+* **Browser headers:** a Content-Security-Policy that allows only the app's own scripts (Swagger UI and the hls.js preview player are served locally), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: same-origin`.
+* **Optional `ALLOWED_HOSTS`** blocks DNS-rebinding attacks.
+* **Least privilege.** The container starts as root only to fix ownership of `./data/db` and `./certs`, then runs as `PUID`/`PGID`. FFmpeg, ffprobe, the analyzer, ssh and srt-live-transmit have no capabilities. `SYS_TIME` goes to chronyd alone (NTP Sync mode). The compose file drops all other capabilities and sets `no-new-privileges`.
+* **Secrets.** SRT passphrases are never returned by the API or shown in logs (they read `********`; sending `********` back keeps the stored value). Backup password and passphrase are write-only. `./data/db` (database, backup SSH key, generated login) is owner-only (0700/0600).
+* **Input validation.** NTP servers must be a host name or IP (optionally `:port`), so nothing else can reach chrony's config, and a bad saved value no longer stops the app from starting. SSH user/host values are checked and passed after `--`. Host-key lines must be a single `host type key` line. Restores only put back the backup key pair and `known_hosts` into the SSH folder.
+
+**Behind a reverse proxy** (nginx, Traefik, Caddy): pass the original host name, e.g. nginx `proxy_set_header Host $host;` (or `X-Forwarded-Host`), and allow WebSocket upgrades for `/ws`. Otherwise the cross-site check can't recognise the UI's own origin and changes are refused with 403. Alternatively list the public origin in `ALLOWED_ORIGINS`. The WebSocket token appears in proxy access logs as `/ws?token=…`; it expires after 60 seconds.
+
+Plain HTTP stays available for players and IRDs; use HTTPS (and `HTTP_REDIRECT`) for the UI where you can.
 
 ## HTTPS
 
@@ -360,6 +428,8 @@ Shows the app version, this server (OS, kernel, CPU, memory, uptime, container),
 Dockerfile, docker-compose.yaml, requirements.txt
 app/
   run.py       entry point: HTTP + HTTPS listeners, self-signed cert generation
+  privdrop.py  start as root, fix folder ownership, drop to PUID/PGID with minimal capabilities
+  security.py  login, WebSocket tokens, origin/host checks, secret masking, validation, CSP
   restreamer.py  ReStreamer engines (ffmpeg variant pull, srt-live-transmit)
   analysis.py  analysis supervisor + scoring
   ntp.py       chrony supervisor (primary/backup, sync or monitor)

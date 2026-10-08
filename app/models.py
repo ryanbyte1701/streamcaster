@@ -5,6 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .security import MASK, parse_ntp_server, valid_hostname
+
 
 class MulticastOut(BaseModel):
     enabled: bool = False
@@ -56,8 +58,24 @@ class SrtOut(BaseModel):
     @field_validator("passphrase")
     @classmethod
     def _pp(cls, v: str) -> str:
-        if v and not (10 <= len(v) <= 79):
+        # MASK = "unchanged" (the API never returns stored passphrases); swapped back by the endpoint
+        if v and v != MASK and not (10 <= len(v) <= 79):
             raise ValueError("SRT passphrase must be 10-79 characters")
+        return v
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        v = v.strip()
+        if v and not valid_hostname(v):
+            raise ValueError("SRT host must be a host name or IP address")
+        return v
+
+    @field_validator("streamid")
+    @classmethod
+    def _sid(cls, v: str) -> str:
+        if len(v) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("SRT stream ID must be printable and at most 512 characters")
         return v
 
 
@@ -193,8 +211,24 @@ class RsSrt(BaseModel):
     @field_validator("passphrase")
     @classmethod
     def _pp(cls, v: str) -> str:
-        if v and not (10 <= len(v) <= 79):
+        # MASK = "unchanged" (the API never returns stored passphrases); swapped back by the endpoint
+        if v and v != MASK and not (10 <= len(v) <= 79):
             raise ValueError("SRT passphrase must be 10-79 characters")
+        return v
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        v = v.strip()
+        if v and not valid_hostname(v):
+            raise ValueError("SRT host must be a host name or IP address")
+        return v
+
+    @field_validator("streamid")
+    @classmethod
+    def _sid(cls, v: str) -> str:
+        if len(v) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("SRT stream ID must be printable and at most 512 characters")
         return v
 
 
@@ -263,7 +297,15 @@ class NtpSettings(BaseModel):
     primary: str = Field("", description="Primary NTP server, `host` or `host:port`")
     backup: str = Field("", description="Backup NTP server")
     mode: Literal["sync", "monitor"] = Field("monitor", description="`sync` sets the host clock (needs SYS_TIME); `monitor` only measures")
-    max_offset_ms: int = Field(100, ge=1, description="Alarm threshold for clock offset (ms)")
+    max_offset_ms: int = Field(100, ge=1, le=3_600_000, description="Alarm threshold for clock offset (ms)")
+
+    @field_validator("primary", "backup")
+    @classmethod
+    def _server(cls, v: str) -> str:
+        v = v.strip()
+        if v:
+            parse_ntp_server(v)
+        return v
 
 
 class BackupSettings(BaseModel):

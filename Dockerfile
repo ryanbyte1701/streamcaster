@@ -37,6 +37,11 @@ RUN set -eux; \
     ffmpeg -hide_banner -encoders | grep -qw libx264; \
     command -v srt-live-transmit chronyd chronyc ssh ssh-keygen ssh-keyscan
 
+# Unprivileged account the app drops to after fixing folder ownership (PUID/PGID can change the ids;
+# app/privdrop.py adds a matching account at start if needed).
+RUN groupadd -g 1000 streamcaster && \
+    useradd -u 1000 -g 1000 -d /data/db -M -s /usr/sbin/nologin streamcaster
+
 WORKDIR /opt/streamcaster
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -53,10 +58,13 @@ ENV MEDIA_ROOT=/media \
     TLS_KEY=/certs/key.pem \
     MAX_STREAMS=20 \
     MAX_MBPS=500 \
+    PUID=1000 \
+    PGID=1000 \
     PYTHONUNBUFFERED=1
 
 HEALTHCHECK --interval=30s --timeout=6s --start-period=15s CMD ["python", "-m", "app.health"]
 
+# Starts as root only to chown its own folders, then switches to PUID/PGID (app/privdrop.py).
 # tini reaps the ffmpeg children and forwards SIGTERM so playouts shut down cleanly.
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "-m", "app.run"]
