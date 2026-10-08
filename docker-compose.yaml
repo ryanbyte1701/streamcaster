@@ -1,7 +1,21 @@
 services:
   streamcaster:
-    build: .
+    # Built straight from GitHub: no local copy of the code needed, so this file works on its own
+    # (docker compose, or a Portainer stack pasted into the web editor).
+    #   #main     = latest release on the main branch
+    #   #v1.6.0   = pin a release tag (recommended for production)
+    # To build from a local clone instead, replace the whole build: block with   build: .
+    build:
+      context: https://github.com/ryanbyte1701/streamcaster.git#main
+      # The repository is private: the builder logs in to GitHub with a token from the GITHUB_TOKEN
+      # environment variable (a fine-grained token with read-only "Contents" access to this repo).
+      # If the repository is made public, delete these two lines and the secrets: block at the end.
+      secrets:
+        - GIT_AUTH_TOKEN
     image: streamcaster:latest
+    # Always build from the repository (never try to pull "streamcaster" from Docker Hub). Docker's
+    # cache makes a rebuild with no new commits take seconds.
+    pull_policy: build
     container_name: streamcaster
     restart: unless-stopped
 
@@ -90,3 +104,11 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+# Build secret for the private GitHub repository. BuildKit uses the secret named GIT_AUTH_TOKEN to fetch
+# a private Git build context; it is not stored in the image. Set GITHUB_TOKEN before building, e.g.
+#   GITHUB_TOKEN=github_pat_xxx docker compose up -d --build
+# or put GITHUB_TOKEN=... in a .env file next to this file (Portainer: stack "Environment variables").
+secrets:
+  GIT_AUTH_TOKEN:
+    environment: GITHUB_TOKEN

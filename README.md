@@ -47,17 +47,32 @@ This shows file and track info, the live ffmpeg log, the analysis score with ded
 | Host | Linux, x86-64 or ARM64. Host networking is required, so Docker Desktop on macOS/Windows can't send multicast to the LAN |
 | Docker | Docker Engine 24+ with the Compose plugin (`docker compose`). Portainer stacks also work (see below) |
 | Network | A NIC on the network that should receive multicast. For multicast across routers, IGMP/PIM must be configured there |
-| Build | Internet access at build time (Debian packages, PyPI, FFmpeg 9.0 static build from GitHub). Not needed at run time |
+| Build | Internet access at build time (this GitHub repo, Debian packages, PyPI, FFmpeg 9.0 static build). Not needed at run time. A GitHub token while the repo is private (step 1) |
 | CPU | Passthrough uses very little CPU. Transcoding is about 1 core per HD stream, and analysis 5–10 % of a core per analyzed stream |
 
-### 1. Get the code
+### 1. Get the compose file and a GitHub token
+
+`docker-compose.yaml` builds the image **straight from this GitHub repository**, so the compose file is all you need on the host. You don't need a clone or a local `Dockerfile`.
 
 ```bash
-git clone https://github.com/ryanbyte1701/streamcaster.git
-cd streamcaster
+mkdir -p ~/streamcaster && cd ~/streamcaster
+# download docker-compose.yaml from the repo (GitHub → docker-compose.yaml → Download raw file) into this folder
 ```
 
-Run every `docker` command from this folder, because it holds the `Dockerfile` and `docker-compose.yaml`. Running from anywhere else causes `failed to read dockerfile: open Dockerfile: no such file or directory`.
+The repository is private, so the builder needs a **GitHub token** to fetch it:
+
+1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Repository access: **Only select repositories → streamcaster**. Permissions: **Contents: Read-only**.
+3. Save it next to the compose file. It's used only to fetch the code and isn't stored in the image:
+
+```bash
+echo 'GITHUB_TOKEN=github_pat_xxxxxxxx' > .env
+chmod 600 .env
+```
+
+The compose file builds `#main` (the latest release). To pin a release, change the end of `context:` to a tag such as `#v1.6.0`. If the repository is ever made public, delete the `secrets:` lines and no token is needed.
+
+**Prefer building from a local clone?** `git clone` the repo, then replace the `build:` block in `docker-compose.yaml` with `build: .`. Run the commands below from the repo folder.
 
 ### 2. Point it at your media
 
@@ -100,7 +115,7 @@ docker compose up -d --build
 docker compose logs -f streamcaster      # Ctrl-C to stop following
 ```
 
-The first build takes a few minutes because it downloads FFmpeg 9.0 and verifies its checksum. When the log shows `Uvicorn running on http://0.0.0.0:8080`, it's up.
+The first build takes a few minutes: it fetches the code from GitHub, then downloads FFmpeg 9.0 and verifies its checksum. When the log shows `Uvicorn running on http://0.0.0.0:8080`, it's up.
 
 Check health from the host:
 
@@ -142,7 +157,13 @@ StreamCaster also uses loopback UDP ports 44000–49999 internally. They never l
 
 ### Deploying with Portainer
 
-Use **Stacks → Add stack → Repository**. Set the repository URL to this repo, the compose path to `docker-compose.yaml`, and adjust the media volume path. Portainer builds the image from the cloned repo. If you paste the compose file into the web editor instead, Portainer has no `Dockerfile` to build from. In that case, build the image on the host first (`docker build -t streamcaster:latest .` from the repo folder) and delete the `build: .` line from the pasted file.
+Use **Stacks → Add stack → Web editor** and paste `docker-compose.yaml`. The compose file builds from GitHub itself, so Portainer doesn't need the code. Then:
+
+1. Under **Environment variables**, add `GITHUB_TOKEN` with your token (step 1).
+2. Change the volume paths to absolute host paths (below).
+3. Click **Deploy the stack**.
+
+To update later, open the stack and click **Update the stack** (tick **Re-pull image and redeploy** if shown). It rebuilds from the latest `main`.
 
 Absolute host paths are safest in Portainer:
 
@@ -156,21 +177,22 @@ Absolute host paths are safest in Portainer:
 ### Updating
 
 ```bash
-cd streamcaster
-git pull
-docker compose build --no-cache          # picks up the newest FFmpeg 9.0.x and Debian security fixes
-docker compose up -d
+cd ~/streamcaster                        # the folder with docker-compose.yaml and .env
+docker compose up -d --build             # fetches the latest commit from GitHub and rebuilds what changed
 ```
+
+To also pick up the newest FFmpeg 9.0.x and Debian security fixes, force a full rebuild: `docker compose build --no-cache && docker compose up -d`.
 
 Settings and streams live in `./data/db`, and streams that were on air resume automatically. Before a major update, use **Settings → Download config backup** to keep a copy.
 
-**Upgrading from 1.5.0 (before the security update):** the container now runs as user 1000 and requires a login. After `git pull`, check the new `PUID`/`PGID`, `AUTH_*`, `cap_drop`/`cap_add` and `security_opt` entries in `docker-compose.yaml` (merge them into your copy if you changed it), then run `sudo chown -R 1000:1000 <media folder>` if you upload from the UI. Get the generated password as in step 5.
+**Upgrading from 1.5.0 (before the security update):** the container now runs as user 1000 and requires a login, and the compose file builds from GitHub. Replace your compose file with the new one (keep your volume paths and settings) and add the `.env` token from step 1. Check the new `PUID`/`PGID`, `AUTH_*`, `cap_drop`/`cap_add` and `security_opt` entries in `docker-compose.yaml` (merge them into your copy if you changed it), then run `sudo chown -R 1000:1000 <media folder>` if you upload from the UI. Get the generated password as in step 5.
 
 ### Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `open Dockerfile: no such file or directory` | Run the command from the repo folder, or use a Portainer *Repository* stack |
+| `open Dockerfile: no such file or directory` | Your compose file still says `build: .`. Use the current `docker-compose.yaml`, which builds from GitHub, or run it from a clone of the repo |
+| `could not read Username for 'https://github.com'` during build | The GitHub token is missing or can't read the repo. Check `GITHUB_TOKEN` in `.env` (or the Portainer stack variables) and the token's repository access |
 | Port already in use on start | Something else on the host uses 8080/8443. Change `HTTP_PORT` / `HTTPS_PORT` |
 | Multicast plays on the host but not elsewhere | Select the right egress interface in the stream, and check switch IGMP snooping/querier and router PIM |
 | Choppy multicast in VLC over Wi-Fi | Wi-Fi sends multicast at a low basic rate. Test from a wired PC. Keep **CBR** on (the default) |

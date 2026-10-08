@@ -9,13 +9,13 @@ Security release, from a full security review of 1.5.0. **Read "Upgrading" befor
 
 ### Upgrading from 1.5.0
 
-1. `git pull`, then compare your `docker-compose.yaml` with the new one. There are new `AUTH_DISABLED`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `PUID` and `PGID` settings, plus `cap_drop`, a new `cap_add` list and `security_opt`.
+1. Replace your `docker-compose.yaml` with the new one, keeping your volume paths and settings. It now builds from GitHub (see Changed), and has new `AUTH_DISABLED`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `PUID` and `PGID` settings, plus `cap_drop`, a new `cap_add` list and `security_opt`. While the repository is private, put a read-only GitHub token in `.env` next to it: `GITHUB_TOKEN=github_pat_...`.
 2. If you don't set `AUTH_USER`/`AUTH_PASS`, a login is generated on first start. The user is `admin` and the password is printed in the log:
    `docker compose logs streamcaster | grep -A1 "generated a login"`. It is also kept in `./data/db/credentials.json`.
 3. The app now runs as user/group `1000:1000`. For uploads, new folders and deletes, make the media folder writable by that user:
    `sudo chown -R 1000:1000 /srv/media`. Or set `PUID`/`PGID` to the folder's owner. Playout only needs read access. `./data/db` and `./certs` are fixed up automatically.
 4. Using a web port below 1024 (e.g. `HTTPS_PORT: 443`)? Add `NET_BIND_SERVICE` to `cap_add`.
-5. Rebuild and restart: `docker compose build --no-cache && docker compose up -d`. Streams that were on air resume.
+5. Rebuild and restart: `docker compose up -d --build`. Streams that were on air resume.
 
 Scripts that call the API keep working once they send the login (`curl -u user:pass`).
 
@@ -45,6 +45,7 @@ Scripts that call the API keep working once they send the login (`curl -u user:p
 
 ### Changed
 
+- **`docker-compose.yaml` builds the image straight from GitHub** (`https://github.com/ryanbyte1701/streamcaster.git#main`). The compose file works on its own, including pasted into a Portainer stack, with no clone or local `Dockerfile` needed. While the repository is private, the build reads a GitHub token from `GITHUB_TOKEN` and passes it as the `GIT_AUTH_TOKEN` build secret; the token isn't stored in the image. `pull_policy: build` keeps Compose from looking for the image on Docker Hub. To build from a local clone, use `build: .`.
 - SRT host fields accept only a host name or IP. SRT stream IDs must be printable and at most 512 characters.
 - NTP alarm threshold is limited to 1–3,600,000 ms.
 - API responses carry `Cache-Control: no-store`.
